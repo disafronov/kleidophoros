@@ -88,6 +88,9 @@ docker compose up -d
 docker compose exec proxy nginx -t
 ```
 
+The container also exposes an internal health endpoint at `GET /healthz` and
+defines a Docker `HEALTHCHECK`.
+
 After changing `git-auth.conf` or templates, recreate the proxy container so
 configuration is regenerated:
 
