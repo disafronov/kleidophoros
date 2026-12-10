@@ -38,8 +38,7 @@ server {
 @@MCP_LOCATIONS@@
     location @mcp_upstream_auth_error {
         internal;
-        default_type application/json;
-        return 502 '{"error":"MCP upstream authentication or authorization failed; proxy administrator intervention required"}\n';
+        js_content mcp.auth_error;
     }
     location = /healthz { return 200 "ok\\n"; }
     location / { return 404; }
@@ -412,8 +411,47 @@ class GenerateConfigTest(unittest.TestCase):
         mcp_block = nginx.split("location = /mcp/github {", 1)[1].split("location @mcp_upstream_auth_error", 1)[0]
         self.assertIn("proxy_intercept_errors on;", mcp_block)
         self.assertIn("error_page 401 403 =502 @mcp_upstream_auth_error;", mcp_block)
-        self.assertIn("return 502", nginx)
-        self.assertIn("proxy administrator intervention required", nginx)
+        self.assertIn("js_content mcp.auth_error;", nginx)
+
+    def test_main_nginx_config_is_generated_for_njs_challenge_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            auth = root / "git-auth"
+            auth.write_text('github.com "Basic dGVzdA==";\n', encoding="utf-8")
+            mcp = root / "mcp-auth"
+            mcp.write_text(json.dumps({"github": {"url": "https://api.githubcopilot.com/mcp/"}}), encoding="utf-8")
+            git_template = root / "gitconfig.template"
+            git_template.write_text(GIT_TEMPLATE, encoding="utf-8")
+            nginx_template = root / "proxy.conf.template"
+            nginx_template.write_text(NGINX_TEMPLATE, encoding="utf-8")
+            main_template = Path(__file__).resolve().parents[1] / "templates" / "nginx.conf.template"
+            git_out = root / "gitconfig"
+            nginx_out = root / "default.conf"
+            main_out = root / "nginx.conf"
+            self.gen.generate(
+                auth,
+                git_template,
+                nginx_template,
+                git_out,
+                nginx_out,
+                mcp,
+                main_template,
+                main_out,
+            )
+            main = main_out.read_text(encoding="utf-8")
+            self.assertIn("load_module modules/ngx_http_js_module.so;", main)
+            self.assertIn("js_import mcp from /opt/kleidophoros/mcp_errors.js;", main)
+            self.assertIn("include /etc/nginx/conf.d/*.conf;", main)
+            self.assertEqual(main_out.stat().st_mode & 0o777, 0o644)
+
+    def test_mcp_auth_error_js_clears_challenges_and_returns_neutral_502(self):
+        js = (Path(__file__).resolve().parents[1] / "scripts" / "mcp_errors.js").read_text(encoding="utf-8")
+        self.assertIn("delete r.headersOut['WWW-Authenticate']", js)
+        self.assertIn("delete r.headersOut['Proxy-Authenticate']", js)
+        self.assertIn("r.return(502", js)
+        self.assertIn("proxy administrator intervention required", js)
+        self.assertNotIn("Bearer", js)
+        self.assertNotIn("TOKEN", js)
 
     def test_generated_config_file_permissions(self):
         with tempfile.TemporaryDirectory() as tmp:
