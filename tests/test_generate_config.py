@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,74 +14,240 @@ def load_generator():
     return module
 
 
+GIT_TEMPLATE = '@@URLS@@\n\n[protocol "ssh"]\n    allow = never\n'
+NGINX_TEMPLATE = """# Selected by the fixed upstream in each location, never by a client header.
+@@GIT_MAP@@
+
+map $http_origin $kleidophoros_block_origin {
+    default 1;
+    "" 0;
+}
+
+map $http_host $kleidophoros_allow_host {
+    default 0;
+    "~^localhost(:[0-9]+)?$" 1;
+    "~^127\\\\.0\\\\.0\\\\.1(:[0-9]+)?$" 1;
+    "~^\\\\[::1\\\\](:[0-9]+)?$" 1;
+    "~^[a-z0-9](?:[a-z0-9-]{0,62})?(:[0-9]+)?$" 1;
+}
+
+server {
+    listen 8080;
+
+    if ($kleidophoros_block_origin) {
+        return 403;
+    }
+    if ($kleidophoros_allow_host = 0) {
+        return 421;
+    }
+@@GIT_DEFAULT_HEADERS@@
+@@GIT_LOCATIONS@@
+@@MCP_LOCATIONS@@
+    location = /healthz { return 200 "ok\\n"; }
+    location / { return 404; }
+}
+"""
+
+
 class GenerateConfigTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.gen = load_generator()
 
-    def generate(self, git_auth):
+    def generate(self, git_auth=None, mcp_auth=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             auth = root / "git-auth"
-            auth.write_text(git_auth, encoding="utf-8")
+            if git_auth is not None:
+                auth.write_text(git_auth, encoding="utf-8")
+            mcp = root / "mcp-auth"
+            if mcp_auth is not None:
+                if isinstance(mcp_auth, str):
+                    mcp.write_text(mcp_auth, encoding="utf-8")
+                else:
+                    mcp.write_text(json.dumps(mcp_auth), encoding="utf-8")
             git_template = root / "gitconfig.template"
-            git_template.write_text(
-                '@@URLS@@\n\n[protocol "ssh"]\n    allow = never\n',
-                encoding="utf-8",
-            )
+            git_template.write_text(GIT_TEMPLATE, encoding="utf-8")
             nginx_template = root / "proxy.conf.template"
-            nginx_template.write_text(
-                "map $git_host $git_authorization {\n"
-                '    default "";\n'
-                "    include /run/secrets/git-auth;\n"
-                "}\n"
-                "server {\n"
-                "@@LOCATIONS@@\n"
-                "}\n",
-                encoding="utf-8",
-            )
+            nginx_template.write_text(NGINX_TEMPLATE, encoding="utf-8")
             git_out = root / "gitconfig"
             nginx_out = root / "default.conf"
-            count = self.gen.generate(
+            git_count, mcp_count = self.gen.generate(
                 auth,
                 git_template,
                 nginx_template,
                 git_out,
                 nginx_out,
+                mcp,
             )
             return (
-                count,
+                git_count,
+                mcp_count,
                 git_out.read_text(encoding="utf-8"),
                 nginx_out.read_text(encoding="utf-8"),
             )
 
     def test_generates_git_routes(self):
-        count, gitconfig, nginx = self.generate(
-            'github.com "Basic dGVzdA==";\n'
+        git_count, mcp_count, gitconfig, nginx = self.generate(
+            git_auth='github.com "Basic dGVzdA==";\n'
             'gitlab.com "Basic dGVzdA==";\n'
         )
-        self.assertEqual(count, 2)
+        self.assertEqual((git_count, mcp_count), (2, 0))
         self.assertIn('[url "http://proxy:8080/git/github.com/"]', gitconfig)
         self.assertIn("insteadOf = git@github.com:", gitconfig)
         self.assertIn("location ~ ^/git/github\\.com/", nginx)
         self.assertIn("set $git_host github.com;", nginx)
-        self.assertNotIn("mcp", nginx.lower())
+        self.assertIn("proxy_ssl_name $git_host;", nginx)
+        self.assertIn("include /run/secrets/git-auth;", nginx)
+        self.assertIn("proxy_set_header Host $git_host;", nginx)
+        self.assertIn("proxy_set_header Authorization $git_authorization;", nginx)
+        self.assertNotIn("location = /mcp/", nginx)
 
     def test_duplicate_git_host_rejected(self):
         with self.assertRaises(ValueError):
-            self.generate(
-                'github.com "Basic dGVzdA==";\n'
-                'github.com "Basic dGVzdA==";\n'
-            )
+            self.generate(git_auth='github.com "Basic dGVzdA==";\n'
+                           'github.com "Basic dGVzdA==";\n')
 
     def test_invalid_git_entry_rejected(self):
         with self.assertRaises(ValueError):
-            self.generate("github.com Bearer nope\n")
+            self.generate(git_auth="github.com Bearer nope\n")
 
     def test_anonymous_upstream_allowed(self):
-        count, _, nginx = self.generate('git.example.org "";\n')
-        self.assertEqual(count, 1)
+        git_count, mcp_count, _, nginx = self.generate(git_auth='git.example.org "";\n')
+        self.assertEqual((git_count, mcp_count), (1, 0))
         self.assertIn("set $git_host git.example.org;", nginx)
+
+    def test_mcp_only_generates_routes(self):
+        git_count, mcp_count, gitconfig, nginx = self.generate(
+            mcp_auth={
+                "github": {
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "headers": {
+                        "Authorization": "Bearer TOKEN",
+                        "X-MCP-Toolsets": "repos,issues,pull_requests,actions",
+                        "X-MCP-Readonly": "true",
+                    },
+                }
+            }
+        )
+        self.assertEqual((git_count, mcp_count), (0, 1))
+        self.assertNotIn("insteadOf =", gitconfig)
+        self.assertIn('[protocol "ssh"]', gitconfig)
+        self.assertNotIn("include /run/secrets/git-auth;", nginx)
+        self.assertNotIn("proxy_set_header Host $git_host;", nginx)
+        self.assertIn("location = /mcp/github {", nginx)
+        self.assertIn("proxy_pass https://api.githubcopilot.com/mcp/;", nginx)
+        self.assertIn("proxy_set_header Host api.githubcopilot.com;", nginx)
+        self.assertIn('proxy_set_header Authorization "Bearer TOKEN";', nginx)
+        self.assertIn('proxy_set_header X-MCP-Toolsets "repos,issues,pull_requests,actions";', nginx)
+        self.assertIn('proxy_set_header X-MCP-Readonly "true";', nginx)
+        self.assertIn('proxy_hide_header Location;', nginx)
+        self.assertIn('proxy_redirect off;', nginx)
+        self.assertIn('proxy_buffering off;', nginx)
+
+    def test_combined_mode(self):
+        git_count, mcp_count, gitconfig, nginx = self.generate(
+            git_auth='github.com "Basic dGVzdA==";\n',
+            mcp_auth={"grafana": {"url": "http://mcp-grafana:8000/mcp", "headers": {"Authorization": "Bearer T"}}},
+        )
+        self.assertEqual((git_count, mcp_count), (1, 1))
+        self.assertIn('[url "http://proxy:8080/git/github.com/"]', gitconfig)
+        self.assertIn("include /run/secrets/git-auth;", nginx)
+        self.assertIn("location ~ ^/git/github\\.com/", nginx)
+        self.assertIn("location = /mcp/grafana {", nginx)
+        self.assertIn("proxy_pass http://mcp-grafana:8000/mcp;", nginx)
+        self.assertIn("proxy_set_header Host mcp-grafana:8000;", nginx)
+
+    def test_no_config_rejected(self):
+        with self.assertRaises(ValueError):
+            self.generate()
+
+    def test_invalid_mcp_json_rejected(self):
+        with self.assertRaises(ValueError):
+            self.generate(mcp_auth="{not json")
+
+    def test_mcp_duplicate_name_rejected(self):
+        # JSON duplicate keys are rejected by parser hook.
+        with self.assertRaises(ValueError):
+            self.generate(mcp_auth='{"a":{"url":"https://x.example/mcp","headers":{}},"a":{"url":"https://y.example/mcp","headers":{}}}')
+
+    def test_mcp_invalid_url_rejected(self):
+        for url in [
+            "ftp://example.com/mcp",
+            "https://user@example.com/mcp",
+            "https://example.com/mcp#frag",
+            "https://example.com/mcp?x=1",
+            "https://example.com/mcp;evil",
+            "http://example.com/mcp$host",
+        ]:
+            with self.subTest(url=url):
+                with self.assertRaises(ValueError):
+                    self.generate(mcp_auth={"a": {"url": url, "headers": {}}})
+
+    def test_mcp_invalid_name_rejected(self):
+        for name in ["", "A", "has space", "../x", "a/b", "healthz;", "a" * 65]:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    self.generate(mcp_auth={name: {"url": "https://example.com/mcp", "headers": {}}})
+
+    def test_mcp_forbidden_header_rejected(self):
+        for header in ["Host", "Cookie", "Proxy-Authorization", "Content-Length", "host"]:
+            with self.subTest(header=header):
+                with self.assertRaises(ValueError):
+                    self.generate(mcp_auth={"a": {"url": "https://example.com/mcp", "headers": {header: "x"}}})
+
+    def test_mcp_duplicate_header_case_rejected(self):
+        # object_pairs_hook catches exact duplicates; case-insensitive duplicates are checked too.
+        with self.assertRaises(ValueError):
+            self.generate(mcp_auth={"a": {"url": "https://example.com/mcp", "headers": {"X-A": "1", "x-a": "2"}}})
+
+    def test_mcp_header_value_injection_rejected(self):
+        for value in ['bad"value', 'bad;value', 'bad\nvalue', 'bad$var', ' bad', 'bad ']:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.generate(mcp_auth={"a": {"url": "https://example.com/mcp", "headers": {"X-Ok": value}}})
+
+    def test_mcp_unknown_field_rejected(self):
+        with self.assertRaises(ValueError):
+            self.generate(mcp_auth={"a": {"url": "https://example.com/mcp", "headers": {}, "extra": True}})
+
+    def test_mcp_empty_object_rejected(self):
+        with self.assertRaises(ValueError):
+            self.generate(mcp_auth={})
+
+    def test_mcp_http_internal_upstream_allowed(self):
+        git_count, mcp_count, _, nginx = self.generate(
+            mcp_auth={"local": {"url": "http://mcp-grafana:8000/mcp"}}
+        )
+        self.assertEqual((git_count, mcp_count), (0, 1))
+        self.assertIn("proxy_pass http://mcp-grafana:8000/mcp;", nginx)
+        self.assertIn("proxy_ssl_verify on;", nginx)
+
+    def test_origin_and_host_validation_present(self):
+        _, _, _, nginx = self.generate(git_auth='github.com "Basic dGVzdA==";\n')
+        self.assertIn("map $http_origin $kleidophoros_block_origin", nginx)
+        self.assertIn("if ($kleidophoros_block_origin)", nginx)
+        self.assertIn("map $http_host $kleidophoros_allow_host", nginx)
+        self.assertIn("if ($kleidophoros_allow_host = 0)", nginx)
+
+    def test_git_config_still_uses_fixed_proxy_route(self):
+        _, _, gitconfig, _ = self.generate(git_auth='github.com "Basic dGVzdA==";\n')
+        self.assertIn('[url "http://proxy:8080/git/github.com/"]', gitconfig)
+        self.assertIn("insteadOf = https://github.com/", gitconfig)
+        self.assertIn("insteadOf = git@github.com:", gitconfig)
+        self.assertIn("insteadOf = ssh://git@github.com/", gitconfig)
+
+    def test_mcp_location_does_not_expose_git_auth_vars(self):
+        _, _, _, nginx = self.generate(
+            git_auth='github.com "Basic dGVzdA==";\n',
+            mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer TOKEN"}}},
+        )
+        # MCP location should set its own auth/host and not contain $git_authorization.
+        mcp_block = nginx.split("location = /mcp/github {", 1)[1].split("location = /healthz", 1)[0]
+        self.assertNotIn("$git_authorization", mcp_block)
+        self.assertNotIn("$git_host", mcp_block)
+        self.assertIn('proxy_set_header Authorization "Bearer TOKEN";', mcp_block)
+        self.assertIn("proxy_set_header Host api.githubcopilot.com;", mcp_block)
 
 
 if __name__ == "__main__":
