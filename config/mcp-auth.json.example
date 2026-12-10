@@ -1,0 +1,16 @@
+{
+  "github": {
+    "url": "https://api.githubcopilot.com/mcp/",
+    "headers": {
+      "Authorization": "Bearer <github-pat>",
+      "X-MCP-Toolsets": "repos,issues,pull_requests,actions",
+      "X-MCP-Readonly": "true"
+    }
+  },
+  "grafana": {
+    "url": "http://mcp-grafana:8000/mcp",
+    "headers": {
+      "Authorization": "Bearer <grafana-service-account-token>"
+    }
+  }
+}
