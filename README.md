@@ -1,16 +1,19 @@
 # Kleidophoros
 
-Kleidophoros is a standalone authorization proxy for Git Smart HTTP. It runs as
-a single Nginx container, injects upstream credentials from a Docker secret, and
-exposes only fixed local Git routes.
+Kleidophoros is a standalone credential-injecting proxy for Git Smart HTTP and
+remote MCP servers over Streamable HTTP. It runs as a single Nginx container,
+injects upstream credentials from Docker secrets, and exposes only fixed local
+routes.
 
 ## What it does
 
 - Proxies Git Smart HTTP (`info/refs`, `git-upload-pack`, `git-receive-pack`)
   to explicitly configured Git hostnames.
 - Generates Git URL rewrite config (`insteadOf`) for configured Git hosts.
-- Keeps credentials out of client configuration: the secret is read only by the
-  proxy container.
+- Proxies MCP Streamable HTTP (JSON and SSE responses) to explicitly configured
+  remote MCP endpoints.
+- Injects trusted upstream credentials and policy headers from Docker secrets.
+  Clients can use the proxy without seeing upstream credentials.
 
 ## Container model
 
@@ -30,6 +33,24 @@ The container is designed to run with:
 - tmpfs mounted at `/run`
 - tmpfs mounted at `/var/cache/nginx`
 - no separate init container
+
+## Configuration modes
+
+Kleidophoros supports three modes:
+
+- **Git only**: `/run/secrets/git-auth` exists.
+- **MCP only**: `/run/secrets/mcp-auth` exists.
+- **Combined**: both secrets exist.
+
+If neither secret is present, startup fails. Invalid provided configuration is
+an error and is not silently ignored.
+
+After changing secrets or templates, recreate the proxy container so
+configuration is regenerated:
+
+```sh
+docker compose up -d --force-recreate proxy
+```
 
 ## Git secret
 
@@ -59,9 +80,62 @@ Use separate restricted PATs. Each entry must have a unique lowercase DNS
 hostname and either a quoted `Basic ...` header or an empty quoted value for an
 explicitly anonymous upstream. Unlisted hosts are not proxied.
 
-## Compose example
+## MCP secret
 
-`compose.yml` provides a minimal single-container example:
+Create `config/mcp-auth.json` from `config/mcp-auth.json.example` and make it
+private (`chmod 600 config/mcp-auth.json`).
+
+Format:
+
+```json
+{
+  "github": {
+    "url": "https://api.githubcopilot.com/mcp/",
+    "headers": {
+      "Authorization": "Bearer <github-pat>",
+      "X-MCP-Toolsets": "repos,issues,pull_requests,actions",
+      "X-MCP-Readonly": "true"
+    }
+  },
+  "grafana": {
+    "url": "http://mcp-grafana:8000/mcp",
+    "headers": {
+      "Authorization": "Bearer <grafana-service-account-token>"
+    }
+  }
+}
+```
+
+Each JSON key is the local route name. The route is exposed as:
+
+```text
+http://proxy:8080/mcp/<name>
+```
+
+For the example above:
+
+```text
+http://proxy:8080/mcp/github
+http://proxy:8080/mcp/grafana
+```
+
+Rules:
+
+- The top-level value must be a JSON object.
+- Route names must be unique, lowercase, and contain only `[a-z0-9_-]`.
+- `url` is required and must be an explicit `https://` or `http://` URL with no
+  userinfo, query, or fragment.
+- `headers` is optional and defaults to an empty object.
+- Header names and values are validated. Duplicate headers (including
+  case-insensitive duplicates) are rejected.
+- Control headers such as `Host`, `Cookie`, and `Proxy-Authorization` cannot be
+  configured.
+- The upstream URL and injected headers are trusted configuration and are not
+  taken from client requests.
+
+## Git-only Compose example
+
+`compose.yml` provides a minimal Git-only single-container example:
 
 ```sh
 cp config/git-auth.conf.example config/git-auth.conf
@@ -73,12 +147,125 @@ The example runs the proxy with read-only root filesystem, tmpfs for `/run` and
 `/var/cache/nginx`, and a named volume mounted at `/srv` for the generated
 `gitconfig`.
 
+## MCP / combined Compose example
+
+For MCP or combined mode, add the `mcp-auth` secret and mount it into the proxy
+container:
+
+```yaml
+services:
+  proxy:
+    image: ghcr.io/disafronov/kleidophoros:latest
+    restart: always
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - git-config:/srv
+    secrets:
+      - git-auth
+      - mcp-auth
+    tmpfs:
+      - /run
+      - /var/cache/nginx
+
+secrets:
+  git-auth:
+    file: ./config/git-auth.conf
+  mcp-auth:
+    file: ./config/mcp-auth.json
+
+volumes:
+  git-config:
+```
+
+For MCP-only mode, remove `git-auth` from the service and `secrets` section.
+
 ## Client configuration
+
+### Git
 
 Git Smart HTTP is served internally at `http://proxy:8080/git/<hostname>/...`.
 Mount or copy the generated `/srv/gitconfig` into client containers as
 `/etc/gitconfig` (or another Git config location) so canonical Git remotes are
 rewritten automatically.
+
+### OpenCode
+
+Configure a remote MCP server pointing to the local proxy endpoint. The proxy
+injects credentials and policy headers, so the client config does not contain
+the upstream token:
+
+```json
+{
+  "mcp": {
+    "github": {
+      "type": "remote",
+      "url": "http://proxy:8080/mcp/github"
+    }
+  }
+}
+```
+
+Use the MCP route name that matches the key in `mcp-auth.json`.
+
+### OpenClaw
+
+Configure a remote/Streamable HTTP MCP endpoint with the local proxy URL, for
+example:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "url": "http://proxy:8080/mcp/github"
+    }
+  }
+}
+```
+
+OpenClaw configuration formats may vary by version; use the equivalent remote
+HTTP MCP server setting for your installed version and keep the URL pointed at
+the Kleidophoros route.
+
+## Examples
+
+### GitHub MCP with forced tool restrictions
+
+`mcp-auth.json`:
+
+```json
+{
+  "github": {
+    "url": "https://api.githubcopilot.com/mcp/",
+    "headers": {
+      "Authorization": "Bearer <github-pat>",
+      "X-MCP-Toolsets": "repos,issues,pull_requests,actions",
+      "X-MCP-Readonly": "true"
+    }
+  }
+}
+```
+
+The proxy always injects these headers. A client cannot replace the
+Authorization header or widen the configured GitHub MCP toolset/readonly policy
+by sending its own headers.
+
+### Internal MCP server
+
+```json
+{
+  "grafana": {
+    "url": "http://mcp-grafana:8000/mcp",
+    "headers": {
+      "Authorization": "Bearer <service-token>"
+    }
+  }
+}
+```
+
+HTTP is allowed only for explicitly configured trusted internal upstreams.
+HTTPS upstreams are verified with normal TLS certificate validation.
 
 ## Verification
 
@@ -86,24 +273,32 @@ rewritten automatically.
 docker compose config --quiet
 docker compose up -d
 docker compose exec proxy nginx -t
+python3 -m unittest discover -s tests -v
 ```
 
 The container also exposes an internal health endpoint at `GET /healthz` and
 defines a Docker `HEALTHCHECK`.
 
-After changing `git-auth.conf` or templates, recreate the proxy container so
-configuration is regenerated:
+## Security model and limitations
 
-```sh
-docker compose up -d --force-recreate proxy
-```
-
-## Scope and limitations
-
-- Git Smart HTTP only; no REST API, Git LFS, or arbitrary upstream routing.
-- The proxy does not publish a host port in the example; any client that can
-  reach it can use its Git permissions.
+- The proxy is not an arbitrary HTTP forward proxy. Only fixed Git and MCP
+  routes are exposed.
+- Upstream URLs and injected headers come only from trusted local secret files.
+- Client requests cannot override `Authorization`, `Host`, `Proxy-Authorization`,
+  `Cookie`, or the configured MCP policy headers.
+- MCP responses are not rewritten; JSON and SSE payload semantics are preserved.
+- Redirect `Location` headers are not forwarded from MCP upstreams.
+- Requests with an `Origin` header are rejected. Requests with unexpected
+  `Host` headers are rejected (localhost/loopback and single-label service
+  names are allowed). Deployments that require a different `Host` header need
+  an explicit template adjustment.
+- HTTPS upstream certificate verification is enabled. Internal HTTP upstreams are
+  supported only when explicitly configured.
+- Any client that can reach a Kleidophoros instance can use the permissions
+  granted to that instance. Access control belongs to the deployment
+  environment and upstream services.
 - `insteadOf` is routing convenience, not a security boundary.
-- Direct egress is not blocked; access control belongs at the upstream.
+- Git support remains limited to Smart HTTP. No REST API, Git LFS, OAuth, MCP
+  discovery, JSON-RPC filtering, or transport conversion is implemented.
 - Do not print real secrets or use `nginx -T` on a live instance when sharing
   diagnostic output.
