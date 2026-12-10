@@ -1,8 +1,10 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 def load_generator():
@@ -23,22 +25,11 @@ map $http_origin $kleidophoros_block_origin {
     "" 0;
 }
 
-map $http_host $kleidophoros_allow_host {
-    default 0;
-    "~^localhost(:[0-9]+)?$" 1;
-    "~^127\\\\.0\\\\.0\\\\.1(:[0-9]+)?$" 1;
-    "~^\\\\[::1\\\\](:[0-9]+)?$" 1;
-    "~^[a-z0-9](?:[a-z0-9-]{0,62})?(:[0-9]+)?$" 1;
-}
-
 server {
     listen 8080;
 
     if ($kleidophoros_block_origin) {
         return 403;
-    }
-    if ($kleidophoros_allow_host = 0) {
-        return 421;
     }
 @@GIT_DEFAULT_HEADERS@@
 @@GIT_LOCATIONS@@
@@ -53,6 +44,12 @@ class GenerateConfigTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.gen = load_generator()
+
+    def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('KLEIDOPHOROS_HOST', None)
 
     def generate(self, git_auth=None, mcp_auth=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -223,12 +220,28 @@ class GenerateConfigTest(unittest.TestCase):
         self.assertIn("proxy_pass http://mcp-grafana:8000/mcp;", nginx)
         self.assertIn("proxy_ssl_verify on;", nginx)
 
-    def test_origin_and_host_validation_present(self):
+    def test_origin_validation_without_host_filter(self):
         _, _, _, nginx = self.generate(git_auth='github.com "Basic dGVzdA==";\n')
         self.assertIn("map $http_origin $kleidophoros_block_origin", nginx)
         self.assertIn("if ($kleidophoros_block_origin)", nginx)
-        self.assertIn("map $http_host $kleidophoros_allow_host", nginx)
-        self.assertIn("if ($kleidophoros_allow_host = 0)", nginx)
+        self.assertNotIn("$http_host", nginx)
+        self.assertNotIn("return 421", nginx)
+
+    def test_git_hostname_override_only_changes_client_config(self):
+        auth = 'github.com "Basic dGVzdA==";\n'
+        _, _, _, default_nginx = self.generate(git_auth=auth)
+        for host in ('proxy', 'git-proxy', 'git-proxy.internal.example'):
+            with self.subTest(host=host), patch.dict(os.environ, {'KLEIDOPHOROS_HOST': host}):
+                _, _, gitconfig, nginx = self.generate(git_auth=auth)
+                self.assertIn(f'[url "http://{host}:8080/git/github.com/"]', gitconfig)
+                self.assertEqual(nginx, default_nginx)
+
+    def test_invalid_git_hostname_override_rejected(self):
+        for host in ('', '-proxy', 'proxy-', 'proxy..example', 'proxy:8080',
+                     'http://proxy', 'proxy/path', 'proxy\n', 'proxy"', 'a' * 64):
+            with self.subTest(host=host), patch.dict(os.environ, {'KLEIDOPHOROS_HOST': host}):
+                with self.assertRaisesRegex(ValueError, 'Invalid KLEIDOPHOROS_HOST'):
+                    self.generate(git_auth='github.com "Basic dGVzdA==";\n')
 
     def test_git_config_still_uses_fixed_proxy_route(self):
         _, _, gitconfig, _ = self.generate(git_auth='github.com "Basic dGVzdA==";\n')
