@@ -155,9 +155,36 @@ class GenerateConfigTest(unittest.TestCase):
         self.assertIn("proxy_pass http://mcp-grafana:8000/mcp;", nginx)
         self.assertIn("proxy_set_header Host mcp-grafana:8000;", nginx)
 
-    def test_no_config_rejected(self):
-        with self.assertRaises(ValueError):
-            self.generate()
+    def test_no_config_noop_mode(self):
+        git_count, mcp_count, gitconfig, nginx = self.generate()
+        self.assertEqual((git_count, mcp_count), (0, 0))
+        self.assertEqual(gitconfig, "")
+        self.assertNotIn("include /run/secrets/git-auth;", nginx)
+        self.assertNotIn("proxy_set_header Host $git_host;", nginx)
+        self.assertNotIn("location ~ ^/git/", nginx)
+        self.assertNotIn("location = /mcp/", nginx)
+        self.assertIn("location = /healthz { return 200 \"ok\\n\"; }", nginx)
+        self.assertIn("location / { return 404; }", nginx)
+
+    def test_empty_or_whitespace_configs_treated_as_not_configured(self):
+        cases = [
+            ("empty git, missing mcp", "", None),
+            ("whitespace git, missing mcp", " \n\t\n", None),
+            ("missing git, empty mcp", None, ""),
+            ("missing git, whitespace mcp", None, " \n\t\n"),
+            ("empty git, empty mcp", "", ""),
+            ("whitespace git, whitespace mcp", " \n\t\n", "   \n"),
+            ("empty git, whitespace mcp", "", "   \n"),
+        ]
+        for name, git_auth, mcp_auth in cases:
+            with self.subTest(name=name):
+                git_count, mcp_count, gitconfig, nginx = self.generate(git_auth=git_auth, mcp_auth=mcp_auth)
+                self.assertEqual((git_count, mcp_count), (0, 0))
+                self.assertEqual(gitconfig, "")
+                self.assertNotIn("location = /mcp/", nginx)
+                self.assertNotIn("location ~ ^/git/", nginx)
+                self.assertIn("location = /healthz { return 200 \"ok\\n\"; }", nginx)
+                self.assertIn("location / { return 404; }", nginx)
 
     def test_invalid_mcp_json_rejected(self):
         with self.assertRaises(ValueError):
@@ -219,6 +246,57 @@ class GenerateConfigTest(unittest.TestCase):
         self.assertEqual((git_count, mcp_count), (0, 1))
         self.assertIn("proxy_pass http://mcp-grafana:8000/mcp;", nginx)
         self.assertIn("proxy_ssl_verify on;", nginx)
+
+    def test_valid_git_with_missing_empty_or_whitespace_mcp_is_git_only(self):
+        for name, mcp_auth in [
+            ("missing", None),
+            ("empty", ""),
+            ("whitespace", " \n\t\n"),
+        ]:
+            with self.subTest(name=name):
+                git_count, mcp_count, gitconfig, nginx = self.generate(
+                    git_auth='github.com "Basic dGVzdA==";\n',
+                    mcp_auth=mcp_auth,
+                )
+                self.assertEqual((git_count, mcp_count), (1, 0))
+                self.assertIn('[url "http://kleidophoros:8080/git/github.com/"]', gitconfig)
+                self.assertIn("location ~ ^/git/github\\.com/", nginx)
+                self.assertNotIn("location = /mcp/", nginx)
+
+    def test_valid_mcp_with_missing_empty_or_whitespace_git_is_mcp_only(self):
+        for name, git_auth in [
+            ("missing", None),
+            ("empty", ""),
+            ("whitespace", " \n\t\n"),
+        ]:
+            with self.subTest(name=name):
+                git_count, mcp_count, gitconfig, nginx = self.generate(
+                    git_auth=git_auth,
+                    mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer TOKEN"}}},
+                )
+                self.assertEqual((git_count, mcp_count), (0, 1))
+                self.assertNotIn("insteadOf =", gitconfig)
+                self.assertIn('[protocol "ssh"]', gitconfig)
+                self.assertIn("location = /mcp/github {", nginx)
+                self.assertNotIn("include /run/secrets/git-auth;", nginx)
+
+    def test_invalid_nonempty_git_fails_even_when_mcp_valid(self):
+        with self.assertRaises(ValueError):
+            self.generate(
+                git_auth="github.com Bearer nope\n",
+                mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/"}},
+            )
+
+    def test_invalid_nonempty_mcp_fails_even_when_git_valid(self):
+        with self.assertRaises(ValueError):
+            self.generate(
+                git_auth='github.com "Basic dGVzdA==";\n',
+                mcp_auth="{not json",
+            )
+
+    def test_comments_only_git_auth_is_nonempty_invalid(self):
+        with self.assertRaises(ValueError):
+            self.generate(git_auth="# github.com \"Basic dGVzdA==\";\n\n")
 
     def test_origin_validation_without_host_filter(self):
         _, _, _, nginx = self.generate(git_auth='github.com "Basic dGVzdA==";\n')

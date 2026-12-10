@@ -36,14 +36,26 @@ The container is designed to run with:
 
 ## Configuration modes
 
-Kleidophoros supports three modes:
+Kleidophoros supports four runtime modes:
 
-- **Git only**: `/run/secrets/git-auth` exists.
-- **MCP only**: `/run/secrets/mcp-auth` exists.
-- **Combined**: both secrets exist.
+- **Git only**: only `git-auth` is configured.
+- **MCP only**: only `mcp-auth` is configured.
+- **Combined**: both are configured.
+- **No-op**: neither is configured.
 
-If neither secret is present, startup fails. Invalid provided configuration is
-an error and is not silently ignored.
+Configuration is read from Docker secrets mounted at `/run/secrets/git-auth` and
+`/run/secrets/mcp-auth`.
+
+- A missing file means the corresponding functionality is not configured.
+- An empty file, or a file containing only whitespace characters, is treated as
+  missing (not configured).
+- A non-empty valid configuration enables the corresponding functionality.
+- A non-empty invalid configuration is an explicit startup error and is not
+  silently ignored.
+
+In no-op mode Kleidophoros still starts successfully: `/healthz` returns `200`,
+no Git or MCP upstream routes are generated, `/srv/gitconfig` is written as an
+empty file, and requests to unconfigured endpoints return `404`.
 
 After changing secrets or templates, recreate the proxy container so
 configuration is regenerated:
