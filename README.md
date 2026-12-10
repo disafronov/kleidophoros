@@ -306,9 +306,12 @@ defines a Docker `HEALTHCHECK`.
   routes are exposed.
 - Upstream URLs and injected headers come only from trusted local secret files.
 - Client requests cannot override `Authorization`, `Host`, `Proxy-Authorization`,
-  `Cookie`, or the configured MCP policy headers.
-- MCP responses are not rewritten; JSON and SSE payload semantics are preserved.
-- Redirect `Location` headers are not forwarded from MCP upstreams.
+  `Cookie`, or the configured MCP policy headers. For MCP routes, client-supplied
+  `Authorization` is cleared unless explicitly configured for that upstream.
+- MCP response bodies are not rewritten; JSON and SSE payload semantics are
+  preserved. Redirect `Location` and upstream auth-challenge headers
+  (`WWW-Authenticate`, `Proxy-Authenticate`) are not forwarded, so upstream
+  `401/403` responses do not trigger client-side authorization flows.
 - Requests with a non-empty `Origin` header are rejected. The incoming `Host`
   does not select or restrict routes; upstream hosts come from trusted
   configuration. There is no Host-based DNS rebinding protection. Restrict

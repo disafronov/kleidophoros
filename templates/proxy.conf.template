@@ -21,6 +21,8 @@ server {
     proxy_set_header Proxy-Authorization "";
     proxy_set_header Cookie "";
     proxy_hide_header Set-Cookie;
+    proxy_hide_header WWW-Authenticate;
+    proxy_hide_header Proxy-Authenticate;
     proxy_ignore_headers X-Accel-Redirect;
 
     proxy_ssl_server_name on;
@@ -32,7 +34,6 @@ server {
     proxy_buffering off;
     proxy_read_timeout 600s;
     proxy_send_timeout 600s;
-@@GIT_DEFAULT_HEADERS@@
 
     # Only Smart HTTP endpoints. No REST API, web UI or general forward proxy.
 @@GIT_LOCATIONS@@
