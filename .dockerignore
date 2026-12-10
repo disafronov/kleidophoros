@@ -1,0 +1,10 @@
+.git
+.github
+.gitignore
+.env
+.env.*
+*.env
+*.env.*
+__pycache__
+/config/
+tests/

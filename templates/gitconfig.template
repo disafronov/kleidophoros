@@ -1,0 +1,4 @@
+@@URLS@@
+
+[protocol "ssh"]
+    allow = never

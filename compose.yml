@@ -1,0 +1,24 @@
+services:
+  proxy:
+    image: ghcr.io/disafronov/kleidophoros:latest
+    restart: always
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+    volumes:
+      - git-config:/srv
+
+    secrets:
+      - git-auth
+
+    tmpfs:
+      - /run
+      - /var/cache/nginx
+
+secrets:
+  git-auth:
+    file: ./config/git-auth.conf
+
+volumes:
+  git-config:
