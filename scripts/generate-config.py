@@ -210,7 +210,7 @@ def read_mcp_auth(path):
 
 
 def git_entry(host):
-    return f'''[url "http://proxy:8080/git/{host}/"]
+    return f'''[url "http://kleidophoros:8080/git/{host}/"]
     insteadOf = https://{host}/
     insteadOf = git@{host}:
     insteadOf = ssh://git@{host}/'''
