@@ -33,6 +33,12 @@ server {
     # Only Smart HTTP endpoints. No REST API, web UI or general forward proxy.
 @@LOCATIONS@@
 
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
     location / {
         return 404;
     }
