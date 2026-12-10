@@ -36,6 +36,11 @@ server {
     proxy_hide_header Proxy-Authenticate;
 @@GIT_LOCATIONS@@
 @@MCP_LOCATIONS@@
+    location @mcp_upstream_auth_error {
+        internal;
+        default_type application/json;
+        return 502 '{"error":"MCP upstream authentication or authorization failed; proxy administrator intervention required"}\n';
+    }
     location = /healthz { return 200 "ok\\n"; }
     location / { return 404; }
 }
@@ -390,6 +395,42 @@ class GenerateConfigTest(unittest.TestCase):
         self.assertNotIn("$git_authorization", mcp_block)
         self.assertNotIn("$git_host", mcp_block)
         self.assertIn('proxy_set_header Authorization "";', mcp_block)
+
+    def test_git_location_repeats_common_proxy_set_headers_after_override(self):
+        _, _, _, nginx = self.generate(git_auth='github.com "Basic dGVzdA==";\n')
+        git_block = nginx.split("location ~ ^/git/github\\.com/", 1)[1].split("location @mcp_upstream_auth_error", 1)[0]
+        self.assertIn('proxy_set_header Host $git_host;', git_block)
+        self.assertIn('proxy_set_header Authorization $git_authorization;', git_block)
+        self.assertIn('proxy_set_header Connection "";', git_block)
+        self.assertIn('proxy_set_header Proxy-Authorization "";', git_block)
+        self.assertIn('proxy_set_header Cookie "";', git_block)
+
+    def test_mcp_location_maps_upstream_401_403_to_neutral_502(self):
+        _, _, _, nginx = self.generate(
+            mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer TOKEN"}}}
+        )
+        mcp_block = nginx.split("location = /mcp/github {", 1)[1].split("location @mcp_upstream_auth_error", 1)[0]
+        self.assertIn("proxy_intercept_errors on;", mcp_block)
+        self.assertIn("error_page 401 403 =502 @mcp_upstream_auth_error;", mcp_block)
+        self.assertIn("return 502", nginx)
+        self.assertIn("proxy administrator intervention required", nginx)
+
+    def test_generated_config_file_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            auth = root / "git-auth"
+            auth.write_text('github.com "Basic dGVzdA==";\n', encoding="utf-8")
+            mcp = root / "mcp-auth"
+            mcp.write_text('{"github":{"url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer TOKEN"}}}', encoding="utf-8")
+            git_template = root / "gitconfig.template"
+            git_template.write_text(GIT_TEMPLATE, encoding="utf-8")
+            nginx_template = root / "proxy.conf.template"
+            nginx_template.write_text(NGINX_TEMPLATE, encoding="utf-8")
+            git_out = root / "gitconfig"
+            nginx_out = root / "default.conf"
+            self.gen.generate(auth, git_template, nginx_template, git_out, nginx_out, mcp)
+            self.assertEqual(oct(git_out.stat().st_mode & 0o777), '0o644')
+            self.assertEqual(oct(nginx_out.stat().st_mode & 0o777), '0o600')
 
 
 if __name__ == "__main__":

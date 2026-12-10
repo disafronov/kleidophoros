@@ -41,6 +41,12 @@ server {
     # Only fixed MCP Streamable HTTP endpoints. No arbitrary forwarding.
 @@MCP_LOCATIONS@@
 
+    location @mcp_upstream_auth_error {
+        internal;
+        default_type application/json;
+        return 502 '{"error":"MCP upstream authentication or authorization failed; proxy administrator intervention required"}\n';
+    }
+
     location = /healthz {
         access_log off;
         default_type text/plain;

@@ -62,6 +62,20 @@ class MCPHandler(BaseHTTPRequestHandler):
         if self.path == "/mcp/redirect":
             self._send(302, [("Location", "https://evil.example/steal"), ("Content-Type", "text/plain")], "redirect")
             return
+        if self.path == "/mcp/unauthorized":
+            self._send(
+                401,
+                [("Content-Type", "application/json"), ("WWW-Authenticate", 'Bearer realm="mcp", error="invalid_token"')],
+                b'{"error":"unauthorized"}',
+            )
+            return
+        if self.path == "/mcp/forbidden":
+            self._send(
+                403,
+                [("Content-Type", "application/json"), ("WWW-Authenticate", 'Bearer realm="mcp", error="insufficient_scope"')],
+                b'{"error":"forbidden"}',
+            )
+            return
         if self.path == "/mcp/sse":
             payload = b"event: message\ndata: {\"jsonrpc\":\"2.0\"}\n\n"
             self.send_response(200)
@@ -157,6 +171,18 @@ class IntegrationTest(unittest.TestCase):
             "sse": {
                 "url": f"http://127.0.0.1:{cls.upstream_port}/mcp/sse",
                 "headers": {"Authorization": "Bearer SECRET"}
+            },
+            "unauthorized": {
+                "url": f"http://127.0.0.1:{cls.upstream_port}/mcp/unauthorized",
+                "headers": {"Authorization": "Bearer SECRET"}
+            },
+            "forbidden": {
+                "url": f"http://127.0.0.1:{cls.upstream_port}/mcp/forbidden",
+                "headers": {"Authorization": "Bearer SECRET"}
+            },
+            "noauth": {
+                "url": f"http://127.0.0.1:{cls.upstream_port}/mcp",
+                "headers": {"X-Custom": "ok"}
             }
         }), encoding="utf-8")
         git_tpl = Path(__file__).resolve().parents[1] / "templates" / "gitconfig.template"
@@ -308,6 +334,45 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(status, 404)
         status, _, _ = self.request("GET", "/mcp/unknown")
         self.assertEqual(status, 404)
+
+    def test_upstream_401_is_neutralized_without_client_auth_challenge(self):
+        status, headers, body = self.request(
+            "POST",
+            "/mcp/unauthorized",
+            body=b'{"jsonrpc":"2.0","id":1,"method":"initialize"}',
+            headers={"Content-Type": "application/json", "Authorization": "Bearer EVIL"},
+        )
+        self.assertEqual(status, 502)
+        self.assertNotIn("www-authenticate", {k.lower() for k in headers})
+        self.assertIn(b"proxy administrator intervention required", body)
+        self.assertNotIn(b'"unauthorized"', body)
+        rec = self.mcp_server.records[-1]
+        self.assertEqual(rec["headers"].get("authorization"), "Bearer SECRET")
+
+    def test_upstream_403_is_neutralized_without_client_auth_challenge(self):
+        status, headers, body = self.request(
+            "POST",
+            "/mcp/forbidden",
+            body=b'{"jsonrpc":"2.0","id":1,"method":"initialize"}',
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 502)
+        self.assertNotIn("www-authenticate", {k.lower() for k in headers})
+        self.assertIn(b"proxy administrator intervention required", body)
+        self.assertNotIn(b'"forbidden"', body)
+
+    def test_mcp_route_without_configured_auth_clears_client_authorization(self):
+        status, _, body = self.request(
+            "POST",
+            "/mcp/noauth",
+            body=b'{"jsonrpc":"2.0","id":1,"method":"initialize"}',
+            headers={"Content-Type": "application/json", "Authorization": "Bearer EVIL"},
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["result"]["ok"], True)
+        rec = self.mcp_server.records[-1]
+        self.assertNotIn("authorization", rec["headers"])
 
     def test_git_smart_http_still_works(self):
         status, _, body = self.request(
