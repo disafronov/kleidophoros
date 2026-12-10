@@ -335,20 +335,17 @@ class IntegrationTest(unittest.TestCase):
         status, _, _ = self.request("GET", "/mcp/unknown")
         self.assertEqual(status, 404)
 
-    def test_upstream_401_has_no_auth_challenge_headers(self):
+    def test_upstream_401_is_neutralized_without_client_auth_challenge(self):
         status, headers, body = self.request(
             "POST",
             "/mcp/unauthorized",
             body=b'{"jsonrpc":"2.0","id":1,"method":"initialize"}',
             headers={"Content-Type": "application/json", "Authorization": "Bearer EVIL"},
         )
-        # Nginx copies WWW-Authenticate into r->headers_out when intercepting 401
-        # (ngx_http_upstream_intercept_errors), so 401 cannot be safely rewritten to
-        # 502 in stock nginx config without risking challenge-header leakage.
-        # We keep 401 pass-through but hide WWW-Authenticate to avoid OAuth triggers.
-        self.assertEqual(status, 401)
+        self.assertEqual(status, 502)
         self.assertNotIn("www-authenticate", {k.lower() for k in headers})
-        self.assertNotIn("proxy-authenticate", {k.lower() for k in headers})
+        self.assertIn(b"proxy administrator intervention required", body)
+        self.assertNotIn(b'"unauthorized"', body)
         rec = self.mcp_server.records[-1]
         self.assertEqual(rec["headers"].get("authorization"), "Bearer SECRET")
 
