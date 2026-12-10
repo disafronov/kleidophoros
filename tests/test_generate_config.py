@@ -93,7 +93,7 @@ class GenerateConfigTest(unittest.TestCase):
             'gitlab.com "Basic dGVzdA==";\n'
         )
         self.assertEqual((git_count, mcp_count), (2, 0))
-        self.assertIn('[url "http://proxy:8080/git/github.com/"]', gitconfig)
+        self.assertIn('[url "http://kleidophoros:8080/git/github.com/"]', gitconfig)
         self.assertIn("insteadOf = git@github.com:", gitconfig)
         self.assertIn("location ~ ^/git/github\\.com/", nginx)
         self.assertIn("set $git_host github.com;", nginx)
@@ -151,7 +151,7 @@ class GenerateConfigTest(unittest.TestCase):
             mcp_auth={"grafana": {"url": "http://mcp-grafana:8000/mcp", "headers": {"Authorization": "Bearer T"}}},
         )
         self.assertEqual((git_count, mcp_count), (1, 1))
-        self.assertIn('[url "http://proxy:8080/git/github.com/"]', gitconfig)
+        self.assertIn('[url "http://kleidophoros:8080/git/github.com/"]', gitconfig)
         self.assertIn("include /run/secrets/git-auth;", nginx)
         self.assertIn("location ~ ^/git/github\\.com/", nginx)
         self.assertIn("location = /mcp/grafana {", nginx)
@@ -232,7 +232,7 @@ class GenerateConfigTest(unittest.TestCase):
 
     def test_git_config_still_uses_fixed_proxy_route(self):
         _, _, gitconfig, _ = self.generate(git_auth='github.com "Basic dGVzdA==";\n')
-        self.assertIn('[url "http://proxy:8080/git/github.com/"]', gitconfig)
+        self.assertIn('[url "http://kleidophoros:8080/git/github.com/"]', gitconfig)
         self.assertIn("insteadOf = https://github.com/", gitconfig)
         self.assertIn("insteadOf = git@github.com:", gitconfig)
         self.assertIn("insteadOf = ssh://git@github.com/", gitconfig)

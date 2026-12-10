@@ -49,7 +49,7 @@ After changing secrets or templates, recreate the proxy container so
 configuration is regenerated:
 
 ```sh
-docker compose up -d --force-recreate proxy
+docker compose up -d --force-recreate kleidophoros
 ```
 
 ## Git secret
@@ -109,14 +109,14 @@ Format:
 Each JSON key is the local route name. The route is exposed as:
 
 ```text
-http://proxy:8080/mcp/<name>
+http://kleidophoros:8080/mcp/<name>
 ```
 
 For the example above:
 
 ```text
-http://proxy:8080/mcp/github
-http://proxy:8080/mcp/grafana
+http://kleidophoros:8080/mcp/github
+http://kleidophoros:8080/mcp/grafana
 ```
 
 Rules:
@@ -154,7 +154,7 @@ container:
 
 ```yaml
 services:
-  proxy:
+  kleidophoros:
     image: ghcr.io/disafronov/kleidophoros:latest
     restart: always
     read_only: true
@@ -183,9 +183,14 @@ For MCP-only mode, remove `git-auth` from the service and `secrets` section.
 
 ## Client configuration
 
+The canonical network DNS name is `kleidophoros`. If the Compose service has
+another name, configure `kleidophoros` as a network alias on the shared client
+network. The former `proxy` DNS name is no longer used. Recreate the service
+and clients mounting the generated Git configuration when upgrading.
+
 ### Git
 
-Git Smart HTTP is served internally at `http://proxy:8080/git/<hostname>/...`.
+Git Smart HTTP is served internally at `http://kleidophoros:8080/git/<hostname>/...`.
 Mount or copy the generated `/srv/gitconfig` into client containers as
 `/etc/gitconfig` (or another Git config location) so canonical Git remotes are
 rewritten automatically.
@@ -201,7 +206,7 @@ the upstream token:
   "mcp": {
     "github": {
       "type": "remote",
-      "url": "http://proxy:8080/mcp/github"
+      "url": "http://kleidophoros:8080/mcp/github"
     }
   }
 }
@@ -218,7 +223,7 @@ example:
 {
   "mcpServers": {
     "github": {
-      "url": "http://proxy:8080/mcp/github"
+      "url": "http://kleidophoros:8080/mcp/github"
     }
   }
 }
@@ -272,7 +277,7 @@ HTTPS upstreams are verified with normal TLS certificate validation.
 ```sh
 docker compose config --quiet
 docker compose up -d
-docker compose exec proxy nginx -t
+docker compose exec kleidophoros nginx -t
 python3 -m unittest discover -s tests -v
 ```
 

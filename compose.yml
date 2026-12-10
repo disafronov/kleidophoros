@@ -1,5 +1,5 @@
 services:
-  proxy:
+  kleidophoros:
     image: ghcr.io/disafronov/kleidophoros:latest
     restart: always
     read_only: true
