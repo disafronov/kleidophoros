@@ -1,0 +1,32 @@
+---
+name: "Test"
+
+"on":
+  pull_request:
+    branches:
+      - main
+      - rc
+
+jobs:
+  test:
+    name: "Test"
+    runs-on: ubuntu-latest
+    container:
+      image: nginx:1.31.0-trixie
+    permissions:
+      contents: read
+    steps:
+      - name: Install test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 ca-certificates
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run unit and integration tests
+        run: |
+          nginx -v
+          python3 -m unittest discover -s tests -v
