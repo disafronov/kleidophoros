@@ -310,8 +310,10 @@ defines a Docker `HEALTHCHECK`.
   `Authorization` is cleared unless explicitly configured for that upstream.
 - MCP response bodies are not rewritten; JSON and SSE payload semantics are
   preserved. Redirect `Location` and upstream auth-challenge headers
-  (`WWW-Authenticate`, `Proxy-Authenticate`) are not forwarded, so upstream
-  `401/403` responses do not trigger client-side authorization flows.
+  (`WWW-Authenticate`, `Proxy-Authenticate`) are not forwarded. Upstream
+  `401/403` responses on MCP routes are converted to a neutral `502` with an
+  administrator-action message, so they do not trigger client-side
+  authorization flows.
 - Requests with a non-empty `Origin` header are rejected. The incoming `Host`
   does not select or restrict routes; upstream hosts come from trusted
   configuration. There is no Host-based DNS rebinding protection. Restrict

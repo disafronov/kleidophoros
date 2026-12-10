@@ -217,17 +217,30 @@ def git_entry(host, client_host):
     insteadOf = ssh://git@{host}/'''
 
 
+# When a location defines any proxy_set_header, nginx does not inherit
+# proxy_set_header directives from the server level.
+_COMMON_PROXY_SET_HEADERS = [
+    '        proxy_set_header Connection "";',
+    '        proxy_set_header Proxy-Authorization "";',
+    '        proxy_set_header Cookie "";',
+]
+
+
 def nginx_git_entry(host):
     escaped = host.replace('.', r'\.')
-    return f'''    location ~ ^/git/{escaped}/(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+/(info/refs|git-upload-pack|git-receive-pack)$ {{
-        set $git_host {host};
-        proxy_ssl_name $git_host;
-        proxy_set_header Host $git_host;
-        proxy_set_header Authorization $git_authorization;
-        rewrite ^/git/{escaped}(/.*)$ $1 break;
-        proxy_pass https://{host};
-        proxy_redirect https://{host}/ /git/{host}/;
-    }}'''
+    lines = [
+        f'    location ~ ^/git/{escaped}/(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+/(info/refs|git-upload-pack|git-receive-pack)$ {{',
+        f'        set $git_host {host};',
+        f'        proxy_ssl_name $git_host;',
+        '        proxy_set_header Host $git_host;',
+        '        proxy_set_header Authorization $git_authorization;',
+        *_COMMON_PROXY_SET_HEADERS,
+        f'        rewrite ^/git/{escaped}(/.*)$ $1 break;',
+        f'        proxy_pass https://{host};',
+        f'        proxy_redirect https://{host}/ /git/{host}/;',
+        '    }',
+    ]
+    return '\n'.join(lines)
 
 
 def nginx_mcp_entry(server):
@@ -246,15 +259,15 @@ def nginx_mcp_entry(server):
         lines.append(f'        proxy_set_header {header_name} "{header_value}";')
     if 'authorization' not in configured:
         lines.append('        proxy_set_header Authorization "";')
+    lines.extend(_COMMON_PROXY_SET_HEADERS)
     lines.extend([
-        '        proxy_set_header Connection "";',
-        '        proxy_set_header Proxy-Authorization "";',
-        '        proxy_set_header Cookie "";',
         '        proxy_hide_header Set-Cookie;',
         '        proxy_hide_header Location;',
         '        proxy_hide_header WWW-Authenticate;',
         '        proxy_hide_header Proxy-Authenticate;',
         '        proxy_ignore_headers X-Accel-Redirect;',
+        '        proxy_intercept_errors on;',
+        '        error_page 401 403 =502 @mcp_upstream_auth_error;',
         '        proxy_ssl_server_name on;',
         f'        proxy_ssl_name {ssl_name};',
         '        proxy_ssl_verify on;',
@@ -350,10 +363,13 @@ def generate(
         },
     )
 
-    for path, content in ((Path(git_config), git_text), (Path(nginx_config), nginx_text)):
+    for path, content, mode in (
+        (Path(git_config), git_text, 0o644),
+        (Path(nginx_config), nginx_text, 0o600),
+    ):
         temporary = path.with_suffix('.tmp')
         temporary.write_text(content, encoding='utf-8')
-        temporary.chmod(0o644)
+        temporary.chmod(mode)
         temporary.replace(path)
     return len(hosts), len(servers)
 
