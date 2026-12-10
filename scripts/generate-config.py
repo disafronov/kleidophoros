@@ -273,6 +273,16 @@ def render(template, replacements):
     return text
 
 
+def is_configured(path):
+    """A config file is configured when it exists and contains non-whitespace content."""
+    if path is None:
+        return False
+    path = Path(path)
+    if not path.exists():
+        return False
+    return path.read_bytes().strip() != b''
+
+
 def generate(
     auth,
     git_template,
@@ -284,11 +294,8 @@ def generate(
     auth_path = Path(auth)
     mcp_auth_path = Path(mcp_auth) if mcp_auth is not None else None
 
-    has_git = auth_path.exists()
-    has_mcp = mcp_auth_path is not None and mcp_auth_path.exists()
-
-    if not has_git and not has_mcp:
-        raise ValueError('No configuration found: provide git-auth and/or mcp-auth')
+    has_git = is_configured(auth_path)
+    has_mcp = is_configured(mcp_auth_path)
 
     hosts = read_hosts(auth_path) if has_git else []
     servers = read_mcp_auth(mcp_auth_path) if has_mcp else []
@@ -317,10 +324,18 @@ def generate(
         git_locations = ''
         git_urls = ''
 
-    git_text = render(Path(git_template), {'@@URLS@@': git_urls})
-    if git_urls == '':
-        # Keep a clean file when no Git upstreams are configured.
-        git_text = git_text.lstrip('\n')
+    if has_git:
+        git_text = render(Path(git_template), {'@@URLS@@': git_urls})
+    else:
+        # No Git upstreams configured.
+        # In no-op mode (no Git and no MCP) generate an empty system Git configuration.
+        if has_mcp:
+            git_text = render(Path(git_template), {'@@URLS@@': git_urls})
+            if git_urls == '':
+                # Keep a clean file when no Git upstreams are configured.
+                git_text = git_text.lstrip('\n')
+        else:
+            git_text = ''
 
     mcp_locations = '\n\n'.join(nginx_mcp_entry(server) for server in servers)
 
