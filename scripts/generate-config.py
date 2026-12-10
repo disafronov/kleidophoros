@@ -266,8 +266,12 @@ def nginx_mcp_entry(server):
         '        proxy_hide_header WWW-Authenticate;',
         '        proxy_hide_header Proxy-Authenticate;',
         '        proxy_ignore_headers X-Accel-Redirect;',
+        # 401 is not intercepted: nginx copies WWW-Authenticate into headers_out when
+        # intercepting 401 (ngx_http_upstream_intercept_errors), which can reintroduce
+        # the challenge on the rewritten response. proxy_hide_header still removes it
+        # on the pass-through 401 response. 403 has no such special copy.
         '        proxy_intercept_errors on;',
-        '        error_page 401 403 =502 @mcp_upstream_auth_error;',
+        '        error_page 403 =502 @mcp_upstream_auth_error;',
         '        proxy_ssl_server_name on;',
         f'        proxy_ssl_name {ssl_name};',
         '        proxy_ssl_verify on;',

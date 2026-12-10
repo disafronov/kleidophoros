@@ -311,9 +311,11 @@ defines a Docker `HEALTHCHECK`.
 - MCP response bodies are not rewritten; JSON and SSE payload semantics are
   preserved. Redirect `Location` and upstream auth-challenge headers
   (`WWW-Authenticate`, `Proxy-Authenticate`) are not forwarded. Upstream
-  `401/403` responses on MCP routes are converted to a neutral `502` with an
-  administrator-action message, so they do not trigger client-side
-  authorization flows.
+  `403` responses on MCP routes are converted to a neutral `502` with an
+  administrator-action message. Upstream `401` responses are passed through
+  with auth-challenge headers hidden (stock nginx copies `WWW-Authenticate`
+  into `headers_out` when intercepting 401, which prevents a safe status
+  rewrite without risking challenge-header leakage).
 - Requests with a non-empty `Origin` header are rejected. The incoming `Host`
   does not select or restrict routes; upstream hosts come from trusted
   configuration. There is no Host-based DNS rebinding protection. Restrict
