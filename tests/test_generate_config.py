@@ -413,7 +413,9 @@ class GenerateConfigTest(unittest.TestCase):
         self.assertIn("error_page 401 403 =502 @mcp_upstream_auth_error;", mcp_block)
         self.assertIn("js_content mcp.auth_error;", nginx)
 
-    def test_main_nginx_config_is_generated_for_njs_challenge_filter(self):
+    def test_runtime_generator_writes_only_gitconfig_and_default_conf(self):
+        # Production runs with read_only rootfs; only /run and /srv are writable.
+        # The main nginx config must be immutable in the image, not generated at startup.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             auth = root / "git-auth"
@@ -424,10 +426,9 @@ class GenerateConfigTest(unittest.TestCase):
             git_template.write_text(GIT_TEMPLATE, encoding="utf-8")
             nginx_template = root / "proxy.conf.template"
             nginx_template.write_text(NGINX_TEMPLATE, encoding="utf-8")
-            main_template = Path(__file__).resolve().parents[1] / "templates" / "nginx.conf.template"
             git_out = root / "gitconfig"
             nginx_out = root / "default.conf"
-            main_out = root / "nginx.conf"
+            sentinel = root / "nginx.conf"
             self.gen.generate(
                 auth,
                 git_template,
@@ -435,14 +436,36 @@ class GenerateConfigTest(unittest.TestCase):
                 git_out,
                 nginx_out,
                 mcp,
-                main_template,
-                main_out,
             )
-            main = main_out.read_text(encoding="utf-8")
-            self.assertIn("load_module modules/ngx_http_js_module.so;", main)
-            self.assertIn("js_import mcp from /opt/kleidophoros/mcp_errors.js;", main)
-            self.assertIn("include /etc/nginx/conf.d/*.conf;", main)
-            self.assertEqual(main_out.stat().st_mode & 0o777, 0o644)
+            self.assertTrue(git_out.exists())
+            self.assertTrue(nginx_out.exists())
+            self.assertFalse(sentinel.exists())
+            self.assertEqual(sorted(p.name for p in root.iterdir()), [
+                "default.conf", "git-auth", "gitconfig", "gitconfig.template",
+                "mcp-auth", "proxy.conf.template",
+            ])
+
+    def test_dockerfile_installs_immutable_main_nginx_config(self):
+        dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY templates/nginx.conf.template /etc/nginx/nginx.conf", dockerfile)
+        self.assertNotIn("NGINX_MAIN_CONFIG", (Path(__file__).resolve().parents[1] / "scripts" / "generate-config.py").read_text(encoding="utf-8"))
+
+    def test_compose_read_only_has_no_etc_nginx_writable_mount(self):
+        compose = (Path(__file__).resolve().parents[1] / "compose.yml").read_text(encoding="utf-8")
+        self.assertIn("read_only: true", compose)
+        self.assertNotIn("/etc/nginx", compose)
+
+    def test_entrypoint_runs_generator_only(self):
+        entrypoint = (Path(__file__).resolve().parents[1] / "docker-entrypoint.d" / "10-generate-config.sh").read_text(encoding="utf-8")
+        self.assertIn("python3 /opt/kleidophoros/generate-config.py", entrypoint)
+        self.assertNotIn("nginx.conf", entrypoint)
+        self.assertNotIn("/etc/nginx", entrypoint)
+
+    def test_main_nginx_template_loads_njs_for_mcp_auth_error_handler(self):
+        main = (Path(__file__).resolve().parents[1] / "templates" / "nginx.conf.template").read_text(encoding="utf-8")
+        self.assertIn("load_module modules/ngx_http_js_module.so;", main)
+        self.assertIn("js_import mcp from /opt/kleidophoros/mcp_errors.js;", main)
+        self.assertIn("include /etc/nginx/conf.d/*.conf;", main)
 
     def test_mcp_auth_error_js_clears_challenges_and_returns_neutral_502(self):
         js = (Path(__file__).resolve().parents[1] / "scripts" / "mcp_errors.js").read_text(encoding="utf-8")
