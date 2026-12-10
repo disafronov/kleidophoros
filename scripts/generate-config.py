@@ -222,6 +222,8 @@ def nginx_git_entry(host):
     return f'''    location ~ ^/git/{escaped}/(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+/(info/refs|git-upload-pack|git-receive-pack)$ {{
         set $git_host {host};
         proxy_ssl_name $git_host;
+        proxy_set_header Host $git_host;
+        proxy_set_header Authorization $git_authorization;
         rewrite ^/git/{escaped}(/.*)$ $1 break;
         proxy_pass https://{host};
         proxy_redirect https://{host}/ /git/{host}/;
@@ -239,14 +241,19 @@ def nginx_mcp_entry(server):
         '        proxy_http_version 1.1;',
         f'        proxy_set_header Host {host};',
     ]
+    configured = {header_name.lower() for header_name, _ in server['headers']}
     for header_name, header_value in server['headers']:
         lines.append(f'        proxy_set_header {header_name} "{header_value}";')
+    if 'authorization' not in configured:
+        lines.append('        proxy_set_header Authorization "";')
     lines.extend([
         '        proxy_set_header Connection "";',
         '        proxy_set_header Proxy-Authorization "";',
         '        proxy_set_header Cookie "";',
         '        proxy_hide_header Set-Cookie;',
         '        proxy_hide_header Location;',
+        '        proxy_hide_header WWW-Authenticate;',
+        '        proxy_hide_header Proxy-Authenticate;',
         '        proxy_ignore_headers X-Accel-Redirect;',
         '        proxy_ssl_server_name on;',
         f'        proxy_ssl_name {ssl_name};',
@@ -312,15 +319,10 @@ def generate(
             '    include /run/secrets/git-auth;\n'
             '}'
         )
-        git_default_headers = (
-            '    proxy_set_header Host $git_host;\n'
-            '    proxy_set_header Authorization $git_authorization;'
-        )
         git_locations = '\n\n'.join(nginx_git_entry(host) for host in hosts)
         git_urls = '\n\n'.join(git_entry(host, client_host) for host in hosts)
     else:
         git_map = ''
-        git_default_headers = ''
         git_locations = ''
         git_urls = ''
 
@@ -343,7 +345,6 @@ def generate(
         nginx_template,
         {
             '@@GIT_MAP@@': git_map,
-            '@@GIT_DEFAULT_HEADERS@@': git_default_headers,
             '@@GIT_LOCATIONS@@': git_locations,
             '@@MCP_LOCATIONS@@': mcp_locations,
         },

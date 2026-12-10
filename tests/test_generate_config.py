@@ -31,7 +31,9 @@ server {
     if ($kleidophoros_block_origin) {
         return 403;
     }
-@@GIT_DEFAULT_HEADERS@@
+
+    proxy_hide_header WWW-Authenticate;
+    proxy_hide_header Proxy-Authenticate;
 @@GIT_LOCATIONS@@
 @@MCP_LOCATIONS@@
     location = /healthz { return 200 "ok\\n"; }
@@ -339,6 +341,55 @@ class GenerateConfigTest(unittest.TestCase):
         self.assertNotIn("$git_host", mcp_block)
         self.assertIn('proxy_set_header Authorization "Bearer TOKEN";', mcp_block)
         self.assertIn("proxy_set_header Host api.githubcopilot.com;", mcp_block)
+
+    def test_mcp_location_clears_client_authorization_when_not_configured(self):
+        _, _, _, nginx = self.generate(
+            mcp_auth={"local": {"url": "http://mcp-grafana:8000/mcp", "headers": {"X-Custom": "ok"}}}
+        )
+        mcp_block = nginx.split("location = /mcp/local {", 1)[1].split("location = /healthz", 1)[0]
+        self.assertIn('proxy_set_header Authorization "";', mcp_block)
+        self.assertIn('proxy_set_header X-Custom "ok";', mcp_block)
+
+    def test_mcp_location_does_not_double_set_authorization_when_configured(self):
+        _, _, _, nginx = self.generate(
+            mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer TOKEN"}}}
+        )
+        mcp_block = nginx.split("location = /mcp/github {", 1)[1].split("location = /healthz", 1)[0]
+        self.assertEqual(mcp_block.count('proxy_set_header Authorization '), 1)
+        self.assertIn('proxy_set_header Authorization "Bearer TOKEN";', mcp_block)
+
+    def test_mcp_location_hides_upstream_auth_challenge_headers(self):
+        _, _, _, nginx = self.generate(
+            mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer TOKEN"}}}
+        )
+        mcp_block = nginx.split("location = /mcp/github {", 1)[1].split("location = /healthz", 1)[0]
+        self.assertIn("proxy_hide_header WWW-Authenticate;", mcp_block)
+        self.assertIn("proxy_hide_header Proxy-Authenticate;", mcp_block)
+        # Server-level hide also present (defense in depth / applies to git locations too).
+        self.assertIn("proxy_hide_header WWW-Authenticate;", nginx)
+        self.assertIn("proxy_hide_header Proxy-Authenticate;", nginx)
+
+    def test_git_auth_headers_are_scoped_to_git_location_not_server(self):
+        _, _, _, nginx = self.generate(
+            git_auth='github.com "Basic dGVzdA==";\n',
+            mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/"}},
+        )
+        server_prefix = nginx.split("location ~ ^/git/", 1)[0]
+        self.assertNotIn("proxy_set_header Host $git_host;", server_prefix)
+        self.assertNotIn("proxy_set_header Authorization $git_authorization;", server_prefix)
+        git_block = nginx.split("location ~ ^/git/github\\.com/", 1)[1].split("location = /mcp/github", 1)[0]
+        self.assertIn("proxy_set_header Host $git_host;", git_block)
+        self.assertIn("proxy_set_header Authorization $git_authorization;", git_block)
+
+    def test_combined_mode_git_credentials_do_not_leak_into_mcp_location(self):
+        _, _, _, nginx = self.generate(
+            git_auth='github.com "Basic dGVzdA==";\n',
+            mcp_auth={"local": {"url": "http://mcp-grafana:8000/mcp"}},
+        )
+        mcp_block = nginx.split("location = /mcp/local {", 1)[1].split("location = /healthz", 1)[0]
+        self.assertNotIn("$git_authorization", mcp_block)
+        self.assertNotIn("$git_host", mcp_block)
+        self.assertIn('proxy_set_header Authorization "";', mcp_block)
 
 
 if __name__ == "__main__":
