@@ -43,8 +43,7 @@ server {
 
     location @mcp_upstream_auth_error {
         internal;
-        default_type application/json;
-        return 502 '{"error":"MCP upstream authentication or authorization failed; proxy administrator intervention required"}\n';
+        js_content mcp.auth_error;
     }
 
     location = /healthz {

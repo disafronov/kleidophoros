@@ -10,8 +10,10 @@ AUTH = Path('/run/secrets/git-auth')
 MCP_AUTH = Path('/run/secrets/mcp-auth')
 GIT_TEMPLATE = Path('/opt/kleidophoros/templates/gitconfig.template')
 NGINX_TEMPLATE = Path('/opt/kleidophoros/templates/proxy.conf.template')
+NGINX_MAIN_TEMPLATE = Path('/opt/kleidophoros/templates/nginx.conf.template')
 GIT_CONFIG = Path('/srv/gitconfig')
 NGINX_CONFIG = Path('/run/default.conf')
+NGINX_MAIN_CONFIG = Path('/etc/nginx/nginx.conf')
 
 LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 HOST = re.compile(rf'(?:{LABEL}\.)+{LABEL}')
@@ -89,21 +91,18 @@ def validate_mcp_url(url):
         raise ValueError('Invalid MCP upstream URL scheme')
     if not parts.hostname or parts.username or parts.password:
         raise ValueError('Invalid MCP upstream URL')
-    if parts.fragment:
+    if parts.fragment or parts.query:
         raise ValueError('Invalid MCP upstream URL')
     if not parts.path.startswith('/'):
         raise ValueError('Invalid MCP upstream URL path')
-    # Reject raw IPv6 zone ids / unusual host forms by validating reconstructed host.
+
     host = parts.hostname
-    if not (HOST.fullmatch(host) or re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*', host) or
-            re.fullmatch(r'\[[0-9A-Fa-f:]+\]', parts.netloc.split('@')[-1].split('/', 1)[0].split('?', 1)[0])):
-        # Allow normal DNS names (including single-label internal names) and bracketed IPv6.
-        # The bracketed IPv6 check above is intentionally conservative.
-        pass
-    # Simpler host validation: DNS label(s) or IPv4 or bracketed IPv6 literal.
     ipv4 = re.fullmatch(r'(?:\d{1,3}\.){3}\d{1,3}', host)
-    dns = re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*', host.lower())
-    ipv6 = host.count(':') > 0
+    dns = re.fullmatch(
+        r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*',
+        host.lower(),
+    )
+    ipv6 = ':' in host
     if not (dns or ipv4 or ipv6):
         raise ValueError('Invalid MCP upstream host')
     if ipv4:
@@ -112,9 +111,7 @@ def validate_mcp_url(url):
             raise ValueError('Invalid MCP upstream host')
     if parts.port is not None and not (1 <= parts.port <= 65535):
         raise ValueError('Invalid MCP upstream port')
-    if parts.query:
-        raise ValueError('Invalid MCP upstream URL')
-    # Normalize: keep scheme://netloc/path (no query/fragment/userinfo).
+
     normalized = parts.scheme + '://' + parts.netloc + (parts.path or '/')
     if UNSAFE_VALUE.search(normalized) or ' ' in normalized:
         raise ValueError('Invalid MCP upstream URL')
@@ -310,6 +307,8 @@ def generate(
     git_config,
     nginx_config,
     mcp_auth=None,
+    nginx_main_template=None,
+    nginx_main_config=None,
 ):
     auth_path = Path(auth)
     mcp_auth_path = Path(mcp_auth) if mcp_auth is not None else None
@@ -363,10 +362,15 @@ def generate(
         },
     )
 
-    for path, content, mode in (
+    outputs = [
         (Path(git_config), git_text, 0o644),
         (Path(nginx_config), nginx_text, 0o600),
-    ):
+    ]
+    if nginx_main_template is not None and nginx_main_config is not None:
+        nginx_main_text = render(Path(nginx_main_template), {})
+        outputs.append((Path(nginx_main_config), nginx_main_text, 0o644))
+
+    for path, content, mode in outputs:
         temporary = path.with_suffix('.tmp')
         temporary.write_text(content, encoding='utf-8')
         temporary.chmod(mode)
@@ -383,6 +387,8 @@ if __name__ == '__main__':
             GIT_CONFIG,
             NGINX_CONFIG,
             MCP_AUTH,
+            NGINX_MAIN_TEMPLATE,
+            NGINX_MAIN_CONFIG,
         )
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from None

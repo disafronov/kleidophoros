@@ -209,13 +209,16 @@ class IntegrationTest(unittest.TestCase):
 
         for d in ["client_body", "proxy", "fastcgi", "uwsgi", "scgi"]:
             (cls.tmp / d).mkdir()
+        mcp_errors = Path(__file__).resolve().parents[1] / "scripts" / "mcp_errors.js"
         nginx_conf = cls.tmp / "nginx.conf"
         nginx_conf.write_text(textwrap.dedent(f"""
+        load_module modules/ngx_http_js_module.so;
         worker_processes 1;
         pid {cls.tmp}/nginx.pid;
         error_log {cls.tmp}/error.log;
         events {{ worker_connections 64; }}
         http {{
+          js_import mcp from {mcp_errors};
           access_log off;
           client_body_temp_path {cls.tmp}/client_body;
           proxy_temp_path {cls.tmp}/proxy;
