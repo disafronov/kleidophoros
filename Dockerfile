@@ -7,6 +7,7 @@ RUN apt-get update \
 COPY scripts/generate-config.py /opt/kleidophoros/generate-config.py
 COPY scripts/mcp_errors.js /opt/kleidophoros/mcp_errors.js
 COPY templates /opt/kleidophoros/templates
+COPY templates/nginx.conf.template /etc/nginx/nginx.conf
 COPY docker-entrypoint.d/10-generate-config.sh /docker-entrypoint.d/10-generate-config.sh
 
 RUN chmod 0755 /docker-entrypoint.d/10-generate-config.sh \

@@ -10,10 +10,8 @@ AUTH = Path('/run/secrets/git-auth')
 MCP_AUTH = Path('/run/secrets/mcp-auth')
 GIT_TEMPLATE = Path('/opt/kleidophoros/templates/gitconfig.template')
 NGINX_TEMPLATE = Path('/opt/kleidophoros/templates/proxy.conf.template')
-NGINX_MAIN_TEMPLATE = Path('/opt/kleidophoros/templates/nginx.conf.template')
 GIT_CONFIG = Path('/srv/gitconfig')
 NGINX_CONFIG = Path('/run/default.conf')
-NGINX_MAIN_CONFIG = Path('/etc/nginx/nginx.conf')
 
 LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 HOST = re.compile(rf'(?:{LABEL}\.)+{LABEL}')
@@ -307,8 +305,6 @@ def generate(
     git_config,
     nginx_config,
     mcp_auth=None,
-    nginx_main_template=None,
-    nginx_main_config=None,
 ):
     auth_path = Path(auth)
     mcp_auth_path = Path(mcp_auth) if mcp_auth is not None else None
@@ -362,15 +358,10 @@ def generate(
         },
     )
 
-    outputs = [
+    for path, content, mode in (
         (Path(git_config), git_text, 0o644),
         (Path(nginx_config), nginx_text, 0o600),
-    ]
-    if nginx_main_template is not None and nginx_main_config is not None:
-        nginx_main_text = render(Path(nginx_main_template), {})
-        outputs.append((Path(nginx_main_config), nginx_main_text, 0o644))
-
-    for path, content, mode in outputs:
+    ):
         temporary = path.with_suffix('.tmp')
         temporary.write_text(content, encoding='utf-8')
         temporary.chmod(mode)
@@ -387,8 +378,6 @@ if __name__ == '__main__':
             GIT_CONFIG,
             NGINX_CONFIG,
             MCP_AUTH,
-            NGINX_MAIN_TEMPLATE,
-            NGINX_MAIN_CONFIG,
         )
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from None
