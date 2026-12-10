@@ -290,12 +290,18 @@ class IntegrationTest(unittest.TestCase):
         self.assertNotIn("evil.example", str(headers))
         self.assertNotIn(b"evil.example", body)
 
-    def test_origin_and_host_validation(self):
-        status, _, _ = self.request("POST", "/mcp/local", body=b"{}", headers={"Content-Type": "application/json", "Origin": "https://evil.example"})
+    def test_origin_rejected_independently_of_host(self):
+        status, _, _ = self.request("POST", "/mcp/local", body=b"{}", headers={"Content-Type": "application/json", "Origin": "https://evil.example", "Host": "client.example.org"})
         self.assertEqual(status, 403)
 
-        status, _, _ = self.request("POST", "/mcp/local", body=b"{}", headers={"Content-Type": "application/json", "Host": "evil.example"})
-        self.assertEqual(status, 421)
+    def test_mcp_routes_independent_of_host(self):
+        for host in ("kleidophoros:8080", "custom.example.org", "192.0.2.1:8080"):
+            with self.subTest(host=host):
+                status, _, _ = self.request("POST", "/mcp/local", body=b"{}", headers={"Content-Type": "application/json", "Host": host})
+                self.assertEqual(status, 200)
+                self.assertEqual(self.mcp_server.records[-1]["headers"]["host"], f"127.0.0.1:{self.upstream_port}")
+                status, _, _ = self.request("GET", "/mcp/unknown", headers={"Host": host})
+                self.assertEqual(status, 404)
 
     def test_no_arbitrary_route(self):
         status, _, _ = self.request("GET", "/mcp/local/../../etc/passwd")
@@ -307,12 +313,13 @@ class IntegrationTest(unittest.TestCase):
         status, _, body = self.request(
             "GET",
             "/git/127.0.0.1/org/repo.git/info/refs?service=git-upload-pack",
-            headers={"Host": "127.0.0.1:%d" % self.proxy_port},
+            headers={"Host": "git-proxy.example.org"},
         )
         self.assertEqual(status, 200)
         self.assertIn(b"git-upload-pack", body)
         rec = self.git_server.records[-1]
         self.assertEqual(rec["path"], "/org/repo.git/info/refs?service=git-upload-pack")
+        self.assertEqual(rec["headers"]["host"], "127.0.0.1")
         self.assertEqual(rec["headers"].get("authorization"), "Basic Z2l0dG9rZW4=")
         # Git route should not leak into MCP-only auth handling; just ensure no mcp headers injected
         self.assertNotEqual(rec["headers"].get("authorization"), "Bearer SECRET")

@@ -183,10 +183,14 @@ For MCP-only mode, remove `git-auth` from the service and `secrets` section.
 
 ## Client configuration
 
-The canonical network DNS name is `kleidophoros`. If the Compose service has
-another name, configure `kleidophoros` as a network alias on the shared client
-network. The former `proxy` DNS name is no longer used. Recreate the service
-and clients mounting the generated Git configuration when upgrading.
+The default client DNS name is `kleidophoros`. If the Compose service has
+another name, either provide a `kleidophoros` network alias or set the optional
+`KLEIDOPHOROS_HOST` environment variable on the Kleidophoros container to a
+DNS hostname reachable by clients (for example `git-proxy.internal.example`).
+The variable changes only generated Git rewrite URLs; the HTTP listen port
+remains 8080. Configure MCP clients with the actual reachable address.
+Recreate the service and clients mounting the generated Git configuration
+when changing the name or upgrading from the former `proxy` default.
 
 ### Git
 
@@ -293,10 +297,11 @@ defines a Docker `HEALTHCHECK`.
   `Cookie`, or the configured MCP policy headers.
 - MCP responses are not rewritten; JSON and SSE payload semantics are preserved.
 - Redirect `Location` headers are not forwarded from MCP upstreams.
-- Requests with an `Origin` header are rejected. Requests with unexpected
-  `Host` headers are rejected (localhost/loopback and single-label service
-  names are allowed). Deployments that require a different `Host` header need
-  an explicit template adjustment.
+- Requests with a non-empty `Origin` header are rejected. The incoming `Host`
+  does not select or restrict routes; upstream hosts come from trusted
+  configuration. There is no Host-based DNS rebinding protection. Restrict
+  network access to trusted clients; do not expose the service to untrusted
+  networks or browsers.
 - HTTPS upstream certificate verification is enabled. Internal HTTP upstreams are
   supported only when explicitly configured.
 - Any client that can reach a Kleidophoros instance can use the permissions

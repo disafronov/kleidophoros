@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -209,8 +210,8 @@ def read_mcp_auth(path):
     return servers
 
 
-def git_entry(host):
-    return f'''[url "http://kleidophoros:8080/git/{host}/"]
+def git_entry(host, client_host):
+    return f'''[url "http://{client_host}:8080/git/{host}/"]
     insteadOf = https://{host}/
     insteadOf = git@{host}:
     insteadOf = ssh://git@{host}/'''
@@ -293,6 +294,11 @@ def generate(
     servers = read_mcp_auth(mcp_auth_path) if has_mcp else []
 
     if has_git:
+        client_host = os.environ.get('KLEIDOPHOROS_HOST', 'kleidophoros')
+        if len(client_host) > 253 or not re.fullmatch(
+            rf'{LABEL}(?:\.{LABEL})*', client_host, flags=re.ASCII | re.IGNORECASE
+        ):
+            raise ValueError('Invalid KLEIDOPHOROS_HOST: expected a DNS hostname')
         git_map = (
             'map $git_host $git_authorization {\n'
             '    default "";\n'
@@ -304,7 +310,7 @@ def generate(
             '    proxy_set_header Authorization $git_authorization;'
         )
         git_locations = '\n\n'.join(nginx_git_entry(host) for host in hosts)
-        git_urls = '\n\n'.join(git_entry(host) for host in hosts)
+        git_urls = '\n\n'.join(git_entry(host, client_host) for host in hosts)
     else:
         git_map = ''
         git_default_headers = ''
