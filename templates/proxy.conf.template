@@ -1,0 +1,39 @@
+# Selected by the fixed upstream in each location, never by a client header.
+map $git_host $git_authorization {
+    default "";
+    include /run/secrets/git-auth;
+}
+
+server {
+    listen 8080;
+    server_name _;
+    access_log off;
+    client_max_body_size 0;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $git_host;
+    proxy_set_header Authorization $git_authorization;
+    proxy_set_header Connection "";
+    proxy_set_header Proxy-Authorization "";
+    proxy_set_header Cookie "";
+    proxy_hide_header Set-Cookie;
+    proxy_ignore_headers X-Accel-Redirect;
+
+    proxy_ssl_server_name on;
+    proxy_ssl_name $git_host;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 4;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+
+    # Only Smart HTTP endpoints. No REST API, web UI or general forward proxy.
+@@LOCATIONS@@
+
+    location / {
+        return 404;
+    }
+}
