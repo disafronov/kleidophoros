@@ -405,14 +405,13 @@ class GenerateConfigTest(unittest.TestCase):
         self.assertIn('proxy_set_header Proxy-Authorization "";', git_block)
         self.assertIn('proxy_set_header Cookie "";', git_block)
 
-    def test_mcp_location_maps_upstream_403_to_neutral_502(self):
+    def test_mcp_location_maps_upstream_401_403_to_neutral_502(self):
         _, _, _, nginx = self.generate(
             mcp_auth={"github": {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer TOKEN"}}}
         )
         mcp_block = nginx.split("location = /mcp/github {", 1)[1].split("location @mcp_upstream_auth_error", 1)[0]
         self.assertIn("proxy_intercept_errors on;", mcp_block)
-        self.assertIn("error_page 403 =502 @mcp_upstream_auth_error;", mcp_block)
-        self.assertNotIn("error_page 401", mcp_block)
+        self.assertIn("error_page 401 403 =502 @mcp_upstream_auth_error;", mcp_block)
         self.assertIn("return 502", nginx)
         self.assertIn("proxy administrator intervention required", nginx)
 
